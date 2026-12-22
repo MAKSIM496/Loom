@@ -127,3 +127,8 @@ if portableOnly {
                                        exclude: ["AssetPagingTests.swift", "AssetServiceTests.swift", "CMSSignerRecordTests.swift"]))
     #endif
 }
+
+#if os(macOS)
+package.targets.removeAll { $0.type == .test && $0.name != "LoomUITests" }
+package.targets.first { $0.name == "LoomUITests" }?.sources = ["FontDesignTests.swift"]
+#endif
