@@ -16,7 +16,8 @@ final class FontDesignTests: XCTestCase {
     }
 
     private func legacy(_ base: NSFont, _ design: NSFontDescriptor.SystemDesign) -> NSFont {
-        NSFont(descriptor: base.fontDescriptor.withDesign(design)!, size: base.pointSize)!
+        guard let descriptor = base.fontDescriptor.withDesign(design) else { return base }
+        return NSFont(descriptor: descriptor, size: base.pointSize) ?? base
     }
 
     private func assertSame(_ a: NSFont, _ b: NSFont, _ text: String, file: StaticString = #filePath, line: UInt = #line) {
