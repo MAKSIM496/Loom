@@ -4,29 +4,22 @@ import LoomCoreAnimation
 
 public final class LoomNavigationController<Screen: AnyObject> {
     public let stage: LoomNavigationStage
-    private var stack: ScreenStack<Screen>
-    public var screens: [Screen] { stack.screens }
-    public private(set) var displayed: Screen
-    public var previous: Screen? { screens.dropLast().last }
-    public var locked = false
-    private var generation = 0
+    private var state: ScreenNavigation<Screen>
+    public var screens: [Screen] { state.stack.screens }
+    public var displayed: Screen { state.displayed }
+    public var previous: Screen? { state.previous }
+    public var locked: Bool {
+        get { state.isLocked }
+        set { state.isLocked = newValue }
+    }
     private let swipe = LoomSwipeBack()
     private var interaction: (active: LoomPage, previous: LoomPage)?
     public var onDisplay: ((Screen) -> Void)?
 
-    private final class Focus {
-        weak var view: NSView?
-
-        init(_ view: NSView) {
-            self.view = view
-        }
-    }
-
-    private var focus: [ObjectIdentifier: Focus] = [:]
+    private var focus = ScreenFocus<NSView>()
 
     public init(root: Screen) {
-        stack = ScreenStack(root: root)
-        displayed = root
+        state = ScreenNavigation(root: root)
         stage = LoomNavigationStage(frame: .zero)
     }
 
@@ -36,19 +29,19 @@ public final class LoomNavigationController<Screen: AnyObject> {
     }
 
     public func insert(_ screen: Screen, at index: Int) {
-        stack.insert(screen, at: index)
+        state.stack.insert(screen, at: index)
     }
 
     @discardableResult
     public func remove(_ screen: Screen) -> Bool {
-        guard stack.remove(screen) else { return false }
+        guard state.stack.remove(screen) else { return false }
         forgetFocus(for: screen)
         return true
     }
 
     @discardableResult
     public func truncate(to count: Int) -> [Screen] {
-        let removed = stack.truncate(to: count)
+        let removed = state.stack.truncate(to: count)
         for screen in removed { forgetFocus(for: screen) }
         return removed
     }
@@ -59,14 +52,14 @@ public final class LoomNavigationController<Screen: AnyObject> {
 
     @discardableResult
     public func pop() -> Screen? {
-        guard let screen = stack.pop() else { return nil }
+        guard let screen = state.stack.pop() else { return nil }
         forgetFocus(for: screen)
         return screen
     }
 
     @discardableResult
     public func replace(with screen: Screen, above root: Screen) -> [Screen] {
-        let removed = stack.replace(with: screen, above: root)
+        let removed = state.stack.replace(with: screen, above: root)
         for screen in removed { forgetFocus(for: screen) }
         return removed
     }
@@ -103,19 +96,16 @@ public final class LoomNavigationController<Screen: AnyObject> {
                         geometry: LoomStageGeometry, duration: CFTimeInterval, interactiveX: CGFloat?,
                         updateHeaders: () -> Void, departed: @escaping () -> Void, arrived: @escaping () -> Void,
                         cleanup: @escaping () -> Void) {
-        generation &+= 1
-        let ticket = generation
-        let previous = displayed
-        locked = true
+        let turn = state.begin(screen)
         let commit = {
-            self.displayed = screen
+            self.state.show(turn)
             self.onDisplay?(screen)
         }
         let finish = { [weak self] in
             defer { cleanup() }
-            guard let self, self.generation == ticket, self.displayed === screen else { return }
+            guard let self, self.state.isCurrent(turn) else { return }
             arrived()
-            if self.generation == ticket { self.locked = false }
+            self.state.unlock(after: turn)
         }
         defer {
             if interaction != nil {
@@ -136,29 +126,25 @@ public final class LoomNavigationController<Screen: AnyObject> {
         stage.transition(isPush: push, incoming: page, outgoing: outgoing, plan: plan, motion: geometry.motion(base: duration),
                          interactive: interactiveX != nil, commit: commit, updateHeaders: updateHeaders,
                          outgoingFinished: { [weak self] _ in
-                             guard let self, self.displayed !== previous else { return }
+                             guard let self, self.state.hasLeft(turn) else { return }
                              departed()
                          }, incomingFinished: { _ in finish() })
     }
 
     public func rememberFocus(for screen: Screen, in page: NSView, window: NSWindow) {
-        var view = window.firstResponder as? NSView
-        if let editor = view as? NSTextView, editor.isFieldEditor {
-            view = editor.delegate as? NSView
-        }
-        guard let view, view.isDescendant(of: page), view !== page else { return }
-        focus[ObjectIdentifier(screen)] = Focus(view)
+        let responder = window.firstResponder as? NSView
+        let editor = (responder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
+        focus.remember(editor == nil ? responder : editor?.delegate as? NSView, for: screen, page: page) { $0.isDescendant(of: page) }
     }
 
     public func forgetFocus(for screen: Screen) {
-        focus.removeValue(forKey: ObjectIdentifier(screen))
+        focus.forget(screen)
     }
 
     @discardableResult
     public func restoreFocus(for screen: Screen, in page: NSView, window: NSWindow) -> Bool {
-        guard let view = focus.removeValue(forKey: ObjectIdentifier(screen))?.view,
-              view.window === window, !view.isHiddenOrHasHiddenAncestor, view.isDescendant(of: page) else { return false }
-        return window.makeFirstResponder(view)
+        let view = focus.take(for: screen) { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.isDescendant(of: page) }
+        return view.map(window.makeFirstResponder) ?? false
     }
 }
 
@@ -313,26 +299,31 @@ public final class LoomNavigationStage: NSView {
     }
 
     public func setPageFrame(_ frame: NSRect, for page: NSView, animated: Bool) {
-        guard page.frame != frame else { return }
-        guard animated, let layer = page.layer else {
-            page.layer?.removeAnimation(forKey: "loom.header.position")
-            page.layer?.removeAnimation(forKey: "loom.header.bounds")
-            page.frame = frame
+        let layer = page.layer
+        switch LoomPageFrameChange.step(from: page.frame, to: frame, animated: animated, hasLayer: layer != nil) {
+        case .keep:
             return
+        case .place:
+            layer?.removeAnimation(forKey: "loom.header.position")
+            layer?.removeAnimation(forKey: "loom.header.bounds")
+            page.frame = frame
+        case .animate:
+            guard let layer else { return }
+            let presentation = layer.presentation() ?? layer
+            let y = presentation.position.y
+            let bounds = presentation.bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            page.frame = frame
+            let change = LoomPageFrameChange(shownY: y, shownBounds: bounds, placedY: layer.position.y, placedBounds: layer.bounds)
+            if let y = change.slidesFrom {
+                Self.animate(layer, key: "loom.header.position", keyPath: "position.y", from: y, to: layer.position.y, duration: Self.headerMotion.duration, curve: nil, timing: Self.headerMotion.timing)
+            }
+            if let bounds = change.growsFrom {
+                Self.animate(layer, key: "loom.header.bounds", keyPath: "bounds", from: NSValue(rect: bounds), to: NSValue(rect: layer.bounds), duration: Self.headerMotion.duration, curve: nil, timing: Self.headerMotion.timing)
+            }
+            CATransaction.commit()
         }
-        let presentation = layer.presentation() ?? layer
-        let y = presentation.position.y
-        let bounds = presentation.bounds
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        page.frame = frame
-        if y != layer.position.y {
-            Self.animate(layer, key: "loom.header.position", keyPath: "position.y", from: y, to: layer.position.y, duration: Self.headerMotion.duration, curve: nil, timing: Self.headerMotion.timing)
-        }
-        if bounds.size != layer.bounds.size {
-            Self.animate(layer, key: "loom.header.bounds", keyPath: "bounds", from: NSValue(rect: bounds), to: NSValue(rect: layer.bounds), duration: Self.headerMotion.duration, curve: nil, timing: Self.headerMotion.timing)
-        }
-        CATransaction.commit()
     }
 
     public static let directionDidChange = Notification.Name("LoomNavigationStageDirectionDidChange")
@@ -417,19 +408,19 @@ public final class LoomNavigationStage: NSView {
 
 extension LoomSwipeTracker {
     public init?(_ event: NSEvent, inverted: Bool) {
-        guard event.type == .scrollWheel, event.phase == .began, Self.begins(scrollingDeltaX: event.scrollingDeltaX, scrollingDeltaY: event.scrollingDeltaY) else { return nil }
-        self.init(fingerDelta: Self.fingerDelta(scrollingDeltaX: event.scrollingDeltaX, inverted: inverted, rightToLeft: LoomNavigationStage.rightToLeft), at: event.timestamp)
+        guard let scroll = Scroll(event) else { return nil }
+        self.init(scroll, inverted: inverted, rightToLeft: LoomNavigationStage.rightToLeft)
     }
 
     public func advanced(by event: NSEvent?, inverted: Bool, width: CGFloat, flings: Bool) -> Self? {
-        guard let event, event.type == .scrollWheel else { return aborted }
-        if event.phase == .ended || event.phase == .cancelled {
-            return ending(width: width, at: event.timestamp, cancelled: event.phase == .cancelled, flings: flings)
-        }
-        guard event.phase == .changed else { return nil }
-        var result = self
-        result.track(fingerDelta: Self.fingerDelta(scrollingDeltaX: event.scrollingDeltaX, inverted: inverted, rightToLeft: LoomNavigationStage.rightToLeft), at: event.timestamp)
-        return result
+        advanced(by: event.flatMap(Scroll.init), inverted: inverted, rightToLeft: LoomNavigationStage.rightToLeft, width: width, flings: flings)
+    }
+}
+
+extension LoomSwipeTracker.Scroll {
+    init?(_ event: NSEvent) {
+        guard event.type == .scrollWheel else { return nil }
+        self.init(phase: LoomEventPhase(rawValue: event.phase.rawValue), deltaX: event.scrollingDeltaX, deltaY: event.scrollingDeltaY, time: event.timestamp)
     }
 }
 
@@ -500,17 +491,16 @@ extension LoomNavigationStage {
     }
 
     public func transition(isPush: Bool, incoming: LoomPage, outgoing: LoomPage, plan: LoomTransitionPlan, motion: LoomPageMotion, interactive: Bool, commit: () -> Void, updateHeaders: () -> Void, outgoingFinished: @escaping (Bool) -> Void, incomingFinished: @escaping (Bool) -> Void) {
-        if !interactive {
-            incoming.backdrop.layer?.opacity = isPush ? 0 : 1
-            outgoing.backdrop.layer?.opacity = 1
-        }
+        let staging = LoomTransitionStaging(isPush: isPush, interactive: interactive, duration: motion.duration)
+        if let opacity = staging.incomingBackdrop { incoming.backdrop.layer?.opacity = opacity }
+        if let opacity = staging.outgoingBackdrop { outgoing.backdrop.layer?.opacity = opacity }
         commit()
 
         let incomingUnderlay = incoming.opaque ? nil : underlay(in: incoming.view)
         let outgoingUnderlay = outgoing.opaque ? nil : underlay(in: outgoing.view)
 
-        let parkBeforeAttach = isPush && incoming.view.superview == nil
-        if parkBeforeAttach {
+        let parksBeforeAttach = staging.parksBeforeAttach(isAttached: incoming.view.superview != nil)
+        if parksBeforeAttach {
             place(incoming.view, at: plan.incomingFrom)
         }
         let reveal = prepareTransition(to: incoming.view, from: outgoing.view, isPush: isPush, updateHeaders: updateHeaders)
@@ -521,12 +511,13 @@ extension LoomNavigationStage {
             CATransaction.commit()
         }
         place(outgoing.view, at: plan.outgoingFrom)
-        if !parkBeforeAttach {
+        if !parksBeforeAttach {
             place(incoming.view, at: plan.incomingFrom)
         }
 
-        if isPush {
-            Self.fade(incoming.backdrop, to: 1, duration: motion.duration / 3, animated: true, curve: nil, timing: motion.timing)
+        let fade = staging.fade
+        if fade.page == .incoming {
+            Self.fade(incoming.backdrop, to: fade.opacity, duration: fade.duration, animated: true, curve: nil, timing: motion.timing)
         }
         slide(outgoing.view, to: plan.outgoingTo, duration: motion.duration, timing: motion.timing, completion: { [weak outgoingUnderlay] finished in
             outgoingUnderlay?.removeFromSuperlayer()
@@ -536,8 +527,8 @@ extension LoomNavigationStage {
             incomingUnderlay?.removeFromSuperlayer()
             incomingFinished(finished)
         })
-        if !isPush {
-            Self.fade(outgoing.backdrop, to: 0, duration: motion.duration / 3, animated: true, curve: nil, timing: motion.timing)
+        if fade.page == .outgoing {
+            Self.fade(outgoing.backdrop, to: fade.opacity, duration: fade.duration, animated: true, curve: nil, timing: motion.timing)
         }
     }
 }
@@ -611,5 +602,158 @@ extension CASpringAnimation {
         spring.speed = plan.speed
         spring.timingFunction = CAMediaTimingFunction(name: .init(rawValue: plan.curve))
         return spring
+    }
+}
+
+extension LoomModalTransition {
+    public struct Settings {
+        let reduceMotion: () -> Bool
+        let durationScale: () -> Double
+        let snapshot: (NSView) -> CGImage?
+        let configureMask: (CAShapeLayer) -> Void
+        let prepareViews: ([NSView], () -> Void) -> () -> Void
+        let makeDelegate: (@escaping (Bool) -> Void) -> CAAnimationDelegate
+
+        public init(reduceMotion: @escaping () -> Bool, durationScale: @escaping () -> Double,
+                    snapshot: @escaping (NSView) -> CGImage?, configureMask: @escaping (CAShapeLayer) -> Void,
+                    prepareViews: @escaping ([NSView], () -> Void) -> () -> Void,
+                    makeDelegate: @escaping (@escaping (Bool) -> Void) -> CAAnimationDelegate) {
+            self.reduceMotion = reduceMotion
+            self.durationScale = durationScale
+            self.snapshot = snapshot
+            self.configureMask = configureMask
+            self.prepareViews = prepareViews
+            self.makeDelegate = makeDelegate
+        }
+    }
+
+    @discardableResult
+    public static func open(host: NSView, realView: NSView?, liveContent: NSView?, restoreLiveContent: ((NSView) -> Void)? = nil, controlImage: CGImage?, modalImage: CGImage?, backgroundColor: CGColor?, borderWidth: CGFloat = 0, borderColor: CGColor? = nil, cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: CACornerMask = LoomModalTransition.allCorners, from controlRect: NSRect, to modalRect: NSRect, settings: Settings, completion: @escaping () -> Void) -> LoomModalTransition? {
+        run(host: host, realView: realView, liveContent: liveContent, restoreLiveContent: restoreLiveContent, controlImage: controlImage, modalImage: modalImage, backgroundColor: backgroundColor, borderWidth: borderWidth, borderColor: borderColor, cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: controlCorners, control: controlRect, modal: modalRect, opening: true, settings: settings, completion: completion)
+    }
+
+    @discardableResult
+    public static func close(host: NSView, realView: NSView?, liveContent: NSView?, restoreLiveContent: ((NSView) -> Void)? = nil, controlImage: CGImage?, modalImage: CGImage?, backgroundColor: CGColor?, borderWidth: CGFloat = 0, borderColor: CGColor? = nil, cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: CACornerMask = LoomModalTransition.allCorners, to controlRect: NSRect, from modalRect: NSRect, liveControl: (layer: CALayer, host: NSView)? = nil, startingFrame: NSRect? = nil, settings: Settings, completion: @escaping () -> Void) -> LoomModalTransition? {
+        run(host: host, realView: realView, liveContent: liveContent, restoreLiveContent: restoreLiveContent, controlImage: controlImage, modalImage: modalImage, backgroundColor: backgroundColor, borderWidth: borderWidth, borderColor: borderColor, cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: controlCorners, control: controlRect, modal: modalRect, opening: false, liveControl: liveControl, startingFrame: startingFrame, settings: settings, completion: completion)
+    }
+
+    private static func run(host: NSView, realView: NSView?, liveContent: NSView?, restoreLiveContent: ((NSView) -> Void)?, controlImage: CGImage?, modalImage: CGImage?, backgroundColor: CGColor?, borderWidth: CGFloat, borderColor: CGColor?, cornerRadius: CGFloat, controlCornerRadius: CGFloat, controlCorners: CACornerMask, control: NSRect, modal: NSRect, opening: Bool, liveControl: (layer: CALayer, host: NSView)? = nil, startingFrame: NSRect? = nil, settings: Settings, completion: @escaping () -> Void) -> LoomModalTransition? {
+        let content = liveContent.flatMap { ModalMorphRun.movesContent(of: $0.frame.size) ? $0 : nil }
+        let image = content == nil ? modalImage ?? realView.flatMap(settings.snapshot) : nil
+        guard ModalMorphRun.canStart(reducesMotion: settings.reduceMotion(), hasContent: content != nil || image != nil, control: control, modal: modal),
+              let views = ModalMorphViews(host: host, modal: modal, realView: realView, content: content, restore: restoreLiveContent, landing: liveControl?.host) else {
+            completion()
+            return nil
+        }
+        let skin = Skin(contents: image, controlImage: controlImage, backgroundColor: backgroundColor, borderWidth: borderWidth, borderColor: borderColor, cornerRadius: cornerRadius, controlCornerRadius: controlCornerRadius, controlCorners: controlCorners)
+        let transition = LoomModalTransition(views, skin: skin, control: control, opening: opening, landingLayer: liveControl?.layer, settings: settings, completion: completion)
+        transition.start(to: modal, from: startingFrame)
+        return transition
+    }
+
+    public static func displayedBounds(_ view: NSView) -> NSRect {
+        let bounds = view.bounds
+        guard let layer = view.layer else {
+            return bounds
+        }
+        let transform = (layer.presentation() ?? layer).transform
+        guard CATransform3DIsAffine(transform) else {
+            return bounds
+        }
+        return ModalMotion.displayedBounds(bounds, layerSize: layer.bounds.size, anchor: layer.anchorPoint, transform: CATransform3DGetAffineTransform(transform))
+    }
+}
+
+final class ModalMorphViews {
+    private struct Home {
+        let superview: NSView?
+        var frame: NSRect
+        let autoresizing: NSView.AutoresizingMask
+    }
+
+    let bubble: CALayer
+    let shadow: CALayer
+    let scale: CGFloat
+    private let host: NSView
+    private let bubbleView: NSView
+    private let shadowView: NSView
+    private weak var realView: NSView?
+    private var content: NSView?
+    private var restore: ((NSView) -> Void)?
+    private let landing: NSView?
+    private var home: Home?
+
+    init?(host: NSView, modal: NSRect, realView: NSView?, content: NSView?, restore: ((NSView) -> Void)?, landing: NSView?) {
+        bubbleView = NSView(frame: modal)
+        bubbleView.wantsLayer = true
+        shadowView = NSView(frame: modal)
+        shadowView.wantsLayer = true
+        guard let bubble = bubbleView.layer, let shadow = shadowView.layer else { return nil }
+        shadow.shadowColor = NSColor.black.cgColor
+        self.bubble = bubble
+        self.shadow = shadow
+        self.host = host
+        self.realView = realView
+        self.content = content
+        self.restore = restore
+        self.landing = landing
+        scale = host.window?.backingScaleFactor ?? 2
+    }
+
+    var hostLayer: CALayer? { host.layer }
+    var contentLayer: CALayer? { content?.layer }
+    var contentSize: CGSize? { content?.frame.size }
+
+    func attach(_ control: CALayer, prepare: (([NSView], () -> Void) -> () -> Void)?) -> () -> Void {
+        let attach = {
+            self.host.addSubview(self.shadowView)
+            self.host.addSubview(self.bubbleView)
+            self.bubble.addSublayer(control)
+        }
+        if let prepare { return prepare([shadowView, bubbleView], attach) }
+        attach()
+        return {}
+    }
+
+    func holdContent(_ size: CGSize) {
+        guard let content else { return }
+        home = Home(superview: content.superview, frame: content.frame, autoresizing: content.autoresizingMask)
+        content.autoresizingMask = []
+        content.frame = CGRect(origin: .zero, size: size)
+        bubbleView.addSubview(content)
+    }
+
+    func resize(to modal: NSRect, contentSize: CGSize) {
+        bubbleView.frame = modal
+        shadowView.frame = modal
+        guard let content else { return }
+        content.frame = CGRect(origin: .zero, size: contentSize)
+        home?.frame.size = contentSize
+        content.layoutSubtreeIfNeeded()
+    }
+
+    func returnContent() {
+        guard let content, let home else { return }
+        content.autoresizingMask = home.autoresizing
+        content.frame = home.frame
+        if let restore { restore(content) } else { home.superview?.addSubview(content) }
+        self.content = nil
+        self.home = nil
+        restore = nil
+    }
+
+    func landing(of control: NSRect) -> ModalMorphLanding? {
+        landing.map { ModalMorphLanding(frame: $0.convert(control, from: host), viewport: $0.visibleRect) }
+    }
+
+    func landingPoint(_ center: NSPoint) -> NSPoint { landing?.convert(center, from: host) ?? center }
+
+    func hideModal() { realView?.isHidden = true }
+
+    func showModal() { realView?.isHidden = false }
+
+    func remove() {
+        bubbleView.removeFromSuperview()
+        shadowView.removeFromSuperview()
     }
 }

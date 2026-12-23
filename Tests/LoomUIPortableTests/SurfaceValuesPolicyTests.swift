@@ -3,15 +3,6 @@ import LoomCore
 import XCTest
 
 final class SurfaceValuesPolicyTests: XCTestCase {
-    func testParticleSizeChecksTheScaledBitmapBeforeRasterization() {
-        for size in [CGFloat.nan, .infinity, -.infinity, 1e300, .greatestFiniteMagnitude] {
-            XCTAssertEqual(LoomSurfaceValues.particleSize(size, scale: 2), 8)
-        }
-        XCTAssertEqual(LoomSurfaceValues.particleSize(3.5, scale: 2), 3.5)
-        XCTAssertEqual(LoomSurfaceValues.particleSize(2048, scale: 2), 2048)
-        XCTAssertEqual(LoomSurfaceValues.particleSize(2049, scale: 2), 8)
-    }
-
     func testGlassFieldsAndUnplaced() {
         let v = Value.record(["radius": .null, "cornerRadius": .int(6), "x": .int(2), "playing": .bool(true)])
         XCTAssertEqual(LoomSurfaceValues.field(v, "radius", "cornerRadius"), .null)
@@ -22,10 +13,6 @@ final class SurfaceValuesPolicyTests: XCTestCase {
     func testStrokeAndFilters() {
         XCTAssertNil(LoomSurfaceStyle.dashPattern(.list([])))
         XCTAssertEqual(LoomSurfaceStyle.dashPattern(.record(["pattern": .list([.int(-1), .null, .double(2.5)])])), [0, 0, 2.5])
-        XCTAssertEqual(LoomSurfaceStyle.lineCap("square"), .square)
-        XCTAssertEqual(LoomSurfaceStyle.lineCap("other"), .butt)
-        XCTAssertEqual(LoomSurfaceStyle.lineJoin("bevel"), .bevel)
-        XCTAssertEqual(LoomSurfaceStyle.lineJoin("other"), .miter)
         let filters = LoomSurfaceStyle.samplingFilters("trilinear")
         XCTAssertEqual(filters.minify, .trilinear)
         XCTAssertEqual(filters.magnify, .linear)

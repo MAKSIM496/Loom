@@ -26,9 +26,6 @@ final class ProgressTests: XCTestCase {
     }
 
     func testRadialProgressSchedulesTransitionsOnCoreAnimation() throws {
-        let previous = RadialProgressLayer.reduceMotion
-        RadialProgressLayer.reduceMotion = { false }
-        defer { RadialProgressLayer.reduceMotion = previous }
         let v = try view("""
         state s = "remote"
         state p = 0

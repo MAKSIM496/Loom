@@ -43,8 +43,7 @@ final class ChartLayer: LoomLayer {
     private var leftTicks: [ChartYTick] = []
     private var rightTicks: [ChartYTick] = []
     private var hasRenderedOnce = false
-    private var lastFrameTime: CFTimeInterval = 0
-    private var stopFrames: (() -> Void)?
+    private let clock = ChartMotionClock()
 
     private let headerLayer = HeaderLayer()
     private var titleLayer: CALayer?
@@ -95,11 +94,7 @@ final class ChartLayer: LoomLayer {
         addSublayer(headerLayer)
     }
 
-    deinit {
-        stopFrames?()
-    }
-
-    var isAnimating: Bool { stopFrames != nil }
+    var isAnimating: Bool { clock.isRunning }
 
     var isEffectivelyZoomed: Bool { LoomChartLayerPlan.isEffectivelyZoomed(optionsZoomed: options.zoomed, hasPieZoom: pieZoom != nil) }
 
@@ -385,20 +380,11 @@ final class ChartLayer: LoomLayer {
     }
 
     private func startTicking() {
-        guard stopFrames == nil else { return }
-        guard let frameDriver else {
-            snapAnimations()
-            return
-        }
-        lastFrameTime = CACurrentMediaTime()
-        stopFrames = frameDriver.loomFrames(maxFps: 0) { [weak self] _ in
-            self?.stepAnimation(now: CACurrentMediaTime())
-        }
+        if !clock.start(on: frameDriver, now: CACurrentMediaTime, step: { [weak self] in self?.stepAnimation(now: $0) }) { snapAnimations() }
     }
 
     private func stopTicking() {
-        stopFrames?()
-        stopFrames = nil
+        clock.halt()
     }
 
     private func snapAnimations() {
@@ -407,9 +393,7 @@ final class ChartLayer: LoomLayer {
     }
 
     func stepAnimation(now: CFTimeInterval) {
-        let elapsed = now - lastFrameTime
-        lastFrameTime = now
-        let shouldStop = ChartMotionTickPolicy.step(&motion, elapsed: elapsed, toward: targetRange, pie: pieHover)
+        let shouldStop = ChartMotionTickPolicy.step(&motion, elapsed: clock.elapsed(at: now), toward: targetRange, pie: pieHover)
         if shouldStop { stopTicking() }
         renderNow()
     }
@@ -420,23 +404,13 @@ final class ChartLayer: LoomLayer {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        if !options.error.isEmpty {
-            showErrorState()
-            return
+        let stage = ChartStage(error: options.error, loading: options.loading, skeletonSeries: options.skeletonSeries, header: options.header)
+        show(stage)
+        switch stage {
+        case .error: return showErrorState()
+        case let .skeleton(series): return showSkeletonState(series: series)
+        case .plot: break
         }
-        errorLayer?.isHidden = true
-
-        if options.loading {
-            showSkeletonState()
-            return
-        }
-        skeletonLayer?.stop()
-        skeletonLayer?.isHidden = true
-
-        headerLayer.isHidden = !options.header
-        axesLayer.isHidden = false
-        plotLayer.isHidden = false
-        overlayLayer?.isHidden = false
 
         let pr = plotRect()
         if ChartPresentationLayout.needsAxisResync(axisScaleHeight: axisScaleHeight, plotHeight: pr.height) { syncTargets(animate: false) }
@@ -454,16 +428,20 @@ final class ChartLayer: LoomLayer {
         hasRenderedOnce = true
     }
 
-    private func showErrorState() {
+    private func show(_ stage: ChartStage) {
+        headerLayer.isHidden = !stage.showsHeader
+        axesLayer.isHidden = !stage.showsPlot
+        plotLayer.isHidden = !stage.showsPlot
+        overlayLayer?.isHidden = !stage.showsPlot
+        errorLayer?.isHidden = !stage.showsError
+        skeletonLayer?.isHidden = !stage.showsSkeleton
+        if !stage.showsSkeleton { skeletonLayer?.stop() }
+        guard !stage.showsPlot else { return }
         plot.forget()
-        headerLayer.isHidden = true
-        axesLayer.isHidden = true
-        plotLayer.isHidden = true
-        overlayLayer?.isHidden = true
         tooltipLayer?.isHidden = true
-        skeletonLayer?.stop()
-        skeletonLayer?.isHidden = true
+    }
 
+    private func showErrorState() {
         let layer = errorLayer ?? {
             let l = CALayer()
             l.delegate = LoomActionlessDelegate.shared
@@ -471,33 +449,24 @@ final class ChartLayer: LoomLayer {
             errorLayer = l
             return l
         }()
-        layer.isHidden = false
         let scale = max(1, contentsScale)
-        if let rendered = ChartTextCache.label(options.error, size: 13, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace, maxWidth: bounds.width - 32) {
+        if let rendered = ChartTextCache.label(options.error, size: 13, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace, maxWidth: ChartPresentationLayout.errorLabelWidth(bounds: bounds)) {
             layer.contents = rendered.image
             layer.contentsScale = scale
             layer.frame = ChartPresentationLayout.errorLabelFrame(bounds: bounds, labelSize: rendered.size)
         }
     }
 
-    private func showSkeletonState() {
-        plot.forget()
-        headerLayer.isHidden = true
-        axesLayer.isHidden = true
-        plotLayer.isHidden = true
-        overlayLayer?.isHidden = true
-        tooltipLayer?.isHidden = true
-
+    private func showSkeletonState(series: Int) {
         let skel = skeletonLayer ?? {
             let s = ChartSkeletonLayer()
             addSublayer(s)
             skeletonLayer = s
             return s
         }()
-        skel.isHidden = false
         skel.frame = bounds
         skel.contentsScale = max(1, contentsScale)
-        skel.configure(seriesCount: ChartPresentationLayout.skeletonSeriesCount(options.skeletonSeries), palette: palette,
+        skel.configure(seriesCount: series, palette: palette,
                        animated: ChartPresentationLayout.skeletonAnimated(optionsAnimated: options.animated, reduceMotion: ChartLayer.reduceMotion()))
     }
 
@@ -599,27 +568,15 @@ final class ChartLayer: LoomLayer {
 
     private func updateXAxis(plotRect pr: CGRect, range: ClosedRange<Double>, format: ChartXFormat, scale: CGFloat) {
         ensurePool(&xTickLayers, count: axes.ticks.count, parent: axesLayer)
-        var usedCount = 0
-        for index in axes.ticks {
-            let value = data.x[index]
-            let image = axes.label(at: index) ?? ChartTextCache.label(ChartMath.formatXLabel(value, format: format), size: 11, weight: .regular,
-                                                                      color: palette.secondary, scale: scale, space: rasterSpace)
-            guard let image else { continue }
-            axes.keep(image, at: index)
-            let layer = xTickLayers[usedCount]
+        let usedCount = axes.placeLabels(data: data, plotXMin: plotXMin, plotRect: pr, range: range, size: { $0.size }, make: { value in
+            ChartTextCache.label(ChartMath.formatXLabel(value, format: format), size: 11, weight: .regular, color: palette.secondary, scale: scale, space: rasterSpace)
+        }, place: { slot, image, frame in
+            let layer = xTickLayers[slot]
             layer.isHidden = false
             layer.contents = image.image
             layer.contentsScale = scale
-            layer.frame = ChartAxisLayout.xTickLabelFrame(
-                value: value,
-                plotXMin: plotXMin,
-                xMax: data.xMax,
-                visibleRange: range,
-                plotRect: pr,
-                labelSize: image.size
-            )
-            usedCount += 1
-        }
+            layer.frame = frame
+        })
         for i in usedCount..<xTickLayers.count { xTickLayers[i].isHidden = true }
     }
 

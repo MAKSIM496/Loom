@@ -2,13 +2,6 @@ import Foundation
 import LoomCore
 
 enum LoomSurfaceValues {
-    static func particleSize(_ size: CGFloat, scale: CGFloat) -> CGFloat {
-        let pixels = size * scale
-        guard pixels.isFinite, abs(pixels) <= CGFloat(LoomRuntimeLimits.bitmapSide),
-              pixels * pixels <= CGFloat(LoomRuntimeLimits.bitmapPixels) else { return 8 }
-        return size
-    }
-
     static func field(_ v: Value, _ names: String...) -> Value? {
         guard case let .record(r) = v else { return nil }
         for n in names { if let x = r[n] { return x } }
@@ -30,8 +23,6 @@ enum LoomSurfaceValues {
 
 enum LoomSurfaceStyle {
     enum Sampling: String { case nearest, linear, trilinear }
-    enum LineCap: String { case round, square, butt }
-    enum LineJoin: String { case round, bevel, miter }
     enum Blend: Equatable {
         case named(String)
         case filter(String)
@@ -67,8 +58,4 @@ enum LoomSurfaceStyle {
         if name.hasPrefix("source") { return .filter("CI\(base)Compositing") }
         return .filter("CI\(base)BlendMode")
     }
-
-    static func lineCap(_ s: String) -> LineCap { LineCap(rawValue: s) ?? .butt }
-
-    static func lineJoin(_ s: String) -> LineJoin { LineJoin(rawValue: s) ?? .miter }
 }

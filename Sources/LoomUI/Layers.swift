@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 import LoomCoreAnimation
 import LoomGeometry
@@ -1141,7 +1141,7 @@ final class TextLayer: LoomLayer {
     private var stream: TextStream?
     private var shown: (size: CGSize, origin: CGPoint)?
 
-    static var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reducesMotion: () -> Bool = { LoomMotionPreferences.reduceMotion }
 
     func beginLetters() -> LoomLetters? {
         if let l = letters { return l }
@@ -2196,7 +2196,7 @@ final class TextLayer: LoomLayer {
                     m.frame = frame
                     replaceSublayer(l, with: m)
                 }
-                media.hosted(in: renderer?.mediaOwnerView)
+                media.hosted(in: renderer?.mediaOwnerView?.appKitView)
                 key.scale = nil
                 key.tint = tint
                 emoji[i] = EmojiSlot(layer: m, key: key, media: media)
@@ -2281,8 +2281,8 @@ final class TextLayer: LoomLayer {
 
     func dropEmoji() { removeEmoji() }
 
-    func rehostEmoji(in view: NSView?) {
-        for slot in emoji { slot.media?.hosted(in: view) }
+    func rehostEmoji(in view: LoomHost?) {
+        for slot in emoji { slot.media?.hosted(in: view?.appKitView) }
     }
 
     private func removeSlot(_ slot: EmojiSlot) {
@@ -3099,14 +3099,13 @@ final class ImageLayer: LoomLayer {
         guard let (pw, ph) = LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale, rounding: .towardZero),
               !symbolsOnly || pw * ph <= 512 * 512 else { return (nil, true) }
         let scheme = name.utf8.contains(58)
-        var image: NSImage? = symbolsOnly || scheme ? nil : icons?.image(named: name)?.nsImage
+        var image: LoomImage? = symbolsOnly || scheme ? nil : icons?.image(named: name)
         if image == nil, #available(macOS 11.0, *), !scheme, isSymbolName(name) {
-            let config = NSImage.SymbolConfiguration(pointSize: symbolSize > 0 ? symbolSize : min(size.width, size.height) * 0.8, weight: LoomTheme.weight(weight ?? "regular").native)
-            image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+            image = LoomImage(symbol: name, size: symbolSize > 0 ? symbolSize : min(size.width, size.height) * 0.8, weight: LoomTheme.weight(weight ?? "regular"))
         }
         if symbolsOnly && image == nil { return (nil, true) }
         let symbol = image != nil
-        if image == nil, !scheme, LoomRuntimeLimits.isPlainImageName(name) { image = LoomImageNames.named(name)?.nsImage }
+        if image == nil, !scheme, LoomRuntimeLimits.isPlainImageName(name) { image = LoomImageNames.named(name) }
         if image == nil, hidesMissingSymbol { return (nil, false) }
         guard let bitmap = LoomBitmap(width: pw, height: ph, space: LoomRasterSpace.sRGB) else { return (nil, true) }
         let ctx = bitmap.context
@@ -3115,10 +3114,7 @@ final class ImageLayer: LoomLayer {
         let canvas = pixels ? CGRect(x: 0, y: 0, width: pw, height: ph) : CGRect(origin: .zero, size: size)
         if let img = image {
             let r = pixels ? canvas : LoomSymbolStyle.drawRect(natural: img.size, in: size, shrinkOnly: symbolSize > 0)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            img.draw(in: r)
-            NSGraphicsContext.restoreGraphicsState()
+            img.draw(in: r, of: ctx)
             if !original || symbol {
                 ctx.setBlendMode(.sourceIn)
                 ctx.setFillColor(color)
@@ -3187,7 +3183,7 @@ enum LoomSwitchMotion {
         return LoomTheme.rgb(0x8a8a8a, c.alpha)
     }
 
-    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var reduceMotion: Bool { LoomMotionPreferences.reduceMotion }
 }
 
 final class ToggleLayer: LoomLayer {
@@ -3461,22 +3457,19 @@ final class BarLayer: LoomLayer {
             configure(e, style: s, theme: theme())
             return
         }
-        let span = s.maxValue - s.minValue
-        fraction = CGFloat(span > 0 ? max(0, min(1, (s.value - s.minValue) / span)) : 0)
+        fraction = LoomSliderLayout.fraction(of: s.value, from: s.minValue, to: s.maxValue)
         let width = max(0, lw)
         lineWidth = width
         bar.motion(playback: s.playback, fraction: fraction, lineWidth: width, bounds: bounds, scale: contentsScale, curve: curve)
     }
 
     func configure(_ e: Element, style s: ElementStyle, theme: LoomTheme) {
-        let span = s.maxValue - s.minValue
-        let low = s.minValue
-        fraction = CGFloat(span > 0 ? max(0, min(1, (s.value - low) / span)) : 0)
+        fraction = LoomSliderLayout.fraction(of: s.value, from: s.minValue, to: s.maxValue)
         hasKnob = e.kind == .slider
         lineWidth = e.kind == .slider ? s.lineWidth.map { max(0, $0) } : nil
         verticalPadding = e.kind == .slider && s.vertical ? s.padding : nil
         knobSize = e.kind == .slider && lineWidth == nil && verticalPadding == nil ? s.knob : nil
-        originFraction = knobSize == nil ? nil : s.origin.map { CGFloat(span > 0 ? max(0, min(1, ($0 - low) / span)) : 0) }
+        originFraction = knobSize == nil ? nil : s.origin.map { LoomSliderLayout.fraction(of: $0, from: s.minValue, to: s.maxValue) }
         if let lw = lineWidth, s.linear != .null {
             let bar = linear ?? LoomLinearBar()
             if linear == nil {
@@ -3548,11 +3541,9 @@ final class BarLayer: LoomLayer {
             return
         }
         linearShape = nil
-        let trackH: CGFloat = hasKnob ? 4 : bounds.height
-        let y = (bounds.height - trackH) / 2
-        let w = bounds.width * fraction
+        let layout = LoomSliderLayout(hasKnob ? .plain : .bar, in: bounds.size, fraction: fraction)
         if let p = plainShape, p.size == bounds.size, p.knob == hasKnob, fill.superlayer === self {
-            if p.fill == w { return }
+            if p.fill == layout.fill.width { return }
         } else {
             if hasKnob {
                 knob.contents = nil
@@ -3566,18 +3557,15 @@ final class BarLayer: LoomLayer {
                 fill.cornerCurve = .circular
                 track.cornerCurve = .circular
             }
-            fill.cornerRadius = trackH / 2
-            fill.position = CGPoint(x: 0, y: y)
-            track.frame = CGRect(x: 0, y: y, width: bounds.width, height: trackH)
-            track.cornerRadius = trackH / 2
+            fill.cornerRadius = layout.track.height / 2
+            fill.position = layout.fill.origin
+            track.frame = layout.track
+            track.cornerRadius = layout.track.height / 2
             if hasKnob { knob.cornerRadius = bounds.height / 2 }
         }
-        plainShape = (bounds.size, hasKnob, w)
-        fill.bounds = CGRect(x: 0, y: 0, width: w, height: trackH)
-        if hasKnob {
-            let d = bounds.height
-            knob.frame = CGRect(x: max(0, min(bounds.width - d, w - d / 2)), y: 0, width: d, height: d)
-        }
+        plainShape = (bounds.size, hasKnob, layout.fill.width)
+        fill.bounds = CGRect(origin: .zero, size: layout.fill.size)
+        if let place = layout.knob { knob.frame = place }
     }
 
     func verticalGeometry() -> (knob: CGFloat, top: CGFloat, length: CGFloat, content: CGRect)? {
@@ -3592,10 +3580,7 @@ final class BarLayer: LoomLayer {
         return (v * s).rounded() / s
     }
 
-    func knobFraction(atX x: CGFloat) -> CGFloat {
-        guard let d = knobSize else { return max(0, min(1, x / max(1, bounds.width))) }
-        return max(0, min(1, (x - d / 2) / max(1, bounds.width - d)))
-    }
+    func knobFraction(atX x: CGFloat) -> CGFloat { LoomSliderLayout.fraction(atX: x, width: bounds.width, knob: knobSize) }
 
     private func resetKnob() {
         knobShape = nil
@@ -3611,7 +3596,6 @@ final class BarLayer: LoomLayer {
     private func layoutKnob(_ d: CGFloat) {
         plainShape = nil
         linearShape = nil
-        let trackH: CGFloat = 2
         let shape = CGSize(width: d, height: bounds.height)
         if knobShape != shape {
             knobShape = shape
@@ -3627,31 +3611,27 @@ final class BarLayer: LoomLayer {
             knob.cornerRadius = 0
             knob.shadowOpacity = 0
         }
-        let trackFrame = CGRect(x: d / 2, y: ((bounds.height - trackH) / 2).rounded(.down), width: max(1, bounds.width - d), height: trackH)
-        if track.frame != trackFrame { track.frame = trackFrame }
-        let current = trackFrame.minX + trackFrame.width * fraction
-        let start = originFraction.map { trackFrame.minX + trackFrame.width * $0 } ?? trackFrame.minX
-        let fillFrame = CGRect(x: min(start, current), y: trackFrame.minY, width: abs(current - start), height: trackH)
-        if fill.frame != fillFrame { fill.frame = fillFrame }
-        if originFraction != nil {
+        let layout = LoomSliderLayout(.knob(d), in: bounds.size, fraction: fraction, origin: originFraction)
+        if track.frame != layout.track { track.frame = layout.track }
+        if fill.frame != layout.fill { fill.frame = layout.fill }
+        if let place = layout.tick {
             let t = tick ?? CALayer()
             if tick == nil {
                 tick = t
                 t.backgroundColor = fillPainted
                 insertSublayer(t, below: knob)
             }
-            let tickFrame = CGRect(x: start - 2, y: ((bounds.height - 12) / 2).rounded(.down), width: 4, height: 12)
-            if t.frame != tickFrame { t.frame = tickFrame }
+            if t.frame != place { t.frame = place }
         } else if let t = tick {
             t.removeFromSuperlayer()
             tick = nil
         }
+        guard let place = layout.knob else { return }
         let scale = max(1, contentsScale)
-        let x = current - d / 2
-        let snapped = (x * scale).rounded(.down) / scale
-        let shift = ((x - snapped) * scale * 16).rounded() / 16
+        let snapped = (place.minX * scale).rounded(.down) / scale
+        let shift = ((place.minX - snapped) * scale * 16).rounded() / 16
         let pad = BarLayer.knobPad
-        let knobFrame = CGRect(x: snapped - pad, y: ((bounds.height - d) / 2).rounded(.down) - pad, width: d + pad * 2 + 1 / scale, height: d + pad * 2)
+        let knobFrame = CGRect(x: snapped - pad, y: place.minY - pad, width: d + pad * 2 + 1 / scale, height: d + pad * 2)
         if knob.frame != knobFrame { knob.frame = knobFrame }
         if knob.contentsScale != contentsScale { knob.contentsScale = contentsScale }
         let clipLeft = max(0, -knobFrame.minX), clipRight = max(0, knobFrame.maxX - bounds.width)
@@ -3751,15 +3731,12 @@ final class BarLayer: LoomLayer {
             knob.backgroundColor = nil
             knob.shadowOpacity = 0
         }
-        let y = pixelFloor((bounds.height - lineWidth) / 2)
-        let w = pixelFloor(bounds.width * fraction)
-        let trackFrame = CGRect(x: 0, y: y, width: bounds.width, height: lineWidth)
-        if track.frame != trackFrame { track.frame = trackFrame }
-        let fillFrame = CGRect(x: 0, y: 0, width: w, height: lineWidth)
+        let layout = LoomSliderLayout(.line(lineWidth), in: bounds.size, fraction: fraction, scale: contentsScale)
+        if track.frame != layout.track { track.frame = layout.track }
+        let fillFrame = CGRect(origin: .zero, size: layout.fill.size)
         if fill.frame != fillFrame { fill.frame = fillFrame }
         let d = bounds.height
-        let knobFrame = CGRect(x: max(0, min(w - d / 2, bounds.width - d)), y: 0, width: d, height: d)
-        if knob.frame != knobFrame { knob.frame = knobFrame }
+        if let place = layout.knob, knob.frame != place { knob.frame = place }
         if knob.contentsScale != contentsScale { knob.contentsScale = contentsScale }
         guard let colors = knobColors else { return }
         if let drawn = knobDrawn, knob.contents != nil, drawn.d == d, drawn.scale == contentsScale, drawn.ring == colors.ring, drawn.disc == colors.disc { return }
@@ -3783,37 +3760,18 @@ final class BarLayer: LoomLayer {
         knobs.set(key, image)
         return image
     }
-
-    func trackFrame() -> CGRect {
-        CGRect(x: 0, y: (bounds.height - (hasKnob ? 4 : bounds.height)) / 2, width: bounds.width, height: hasKnob ? 4 : bounds.height)
-    }
 }
 
 final class SpinnerLayer: LoomLayer {
-    static let step = SpinnerDrawing.stepInterval
-    private static var frameCache: [SpinnerKey: [CGImage]] = [:]
-    private static var phases: [ObjectIdentifier: CFTimeInterval] = [:]
+    private static var frameCache = LoomSpinnerFrames<CGImage>()
+    private static var phases = LoomSpinnerPhases<ObjectIdentifier>()
     private var color: CGColor?
     private var phaseStart: CFTimeInterval = 0
-    private var key: SpinnerKey?
-
-    struct SpinnerKey: Hashable {
-        let color: UInt64
-        let width: CGFloat
-        let height: CGFloat
-        let scale: CGFloat
-    }
+    private var run = LoomSpinnerRun()
 
     override func configure(_ e: Element, theme: LoomTheme) {
         color = theme.color(e.style.foreground ?? e.style.tint, default: "text")
-        let id = ObjectIdentifier(e)
-        if let start = SpinnerLayer.phases[id] {
-            phaseStart = start
-        } else {
-            if SpinnerLayer.phases.count > 64 { SpinnerLayer.phases.removeAll() }
-            phaseStart = convertTime(CACurrentMediaTime(), from: nil)
-            SpinnerLayer.phases[id] = phaseStart
-        }
+        phaseStart = SpinnerLayer.phases.start(of: ObjectIdentifier(e), now: convertTime(CACurrentMediaTime(), from: nil))
         updateFins()
     }
 
@@ -3823,48 +3781,27 @@ final class SpinnerLayer: LoomLayer {
         removeAnimation(forKey: "spin")
         contents = nil
         color = nil
-        key = nil
+        run.stop()
     }
 
     private func updateFins() {
         guard let color = color else { return }
-        let k = SpinnerKey(color: ImageLayer.colorKey(color), width: bounds.width, height: bounds.height, scale: contentsScale)
-        if k == key, let a = animation(forKey: "spin"), a.beginTime == phaseStart { return }
-        key = k
-        guard let frames = SpinnerLayer.frames(k, color: color) else {
+        let key = LoomSpinnerKey(color: ImageLayer.colorKey(color), width: bounds.width, height: bounds.height, scale: contentsScale)
+        guard run.restarts(key, isRunning: animation(forKey: "spin")?.beginTime == phaseStart) else { return }
+        guard let frames = SpinnerLayer.frames(key, color: color) else {
             removeAnimation(forKey: "spin")
             contents = nil
             return
         }
-        contents = frames[0]
-        let a = CAKeyframeAnimation(keyPath: "contents")
-        a.values = frames
-        a.calculationMode = .discrete
-        a.keyTimes = (0...frames.count).map { NSNumber(value: Double($0) / Double(frames.count)) }
-        a.duration = SpinnerLayer.step * Double(frames.count)
-        a.repeatCount = .infinity
-        a.beginTime = phaseStart
-        a.isRemovedOnCompletion = false
-        if #available(macOS 12.0, *) {
-            a.preferredFrameRateRange = CAFrameRateRange(minimum: 25, maximum: 25, preferred: 25)
-        }
-        add(a, forKey: "spin")
+        spin(frames, from: phaseStart)
     }
 
     static func purgeFrames() {
         frameCache.removeAll()
     }
 
-    static func frames(_ k: SpinnerKey, color: CGColor) -> [CGImage]? {
-        if let cached = frameCache[k] { return cached }
-        var result: [CGImage] = []
-        for phase in 0..<SpinnerDrawing.finCount {
-            guard let image = drawFins(width: k.width, height: k.height, scale: k.scale, color: color, phase: phase) else { return nil }
-            result.append(image)
-        }
-        if frameCache.count >= 16 { frameCache.removeAll() }
-        frameCache[k] = result
-        return result
+    static func frames(_ key: LoomSpinnerKey, color: CGColor) -> [CGImage]? {
+        frameCache.frames(key) { drawFins(width: key.width, height: key.height, scale: key.scale, color: color, phase: $0) }
     }
 
     static func drawFins(width: CGFloat, height: CGFloat, scale: CGFloat, color: CGColor, phase: Int) -> CGImage? {
@@ -3874,10 +3811,28 @@ final class SpinnerLayer: LoomLayer {
         ctx.translateBy(x: 0, y: height)
         ctx.scaleBy(x: 1, y: -1)
         SpinnerDrawing.draw(in: ctx, size: CGSize(width: width, height: height)) { index in
-            let alpha = max(SpinnerDrawing.alpha(at: SpinnerDrawing.finCount - index, phase: phase), SpinnerDrawing.stoppedAlpha)
-            return color.copy(alpha: alpha) ?? color
+            color.copy(alpha: SpinnerDrawing.frameAlpha(fin: index, phase: phase)) ?? color
         }
         return bitmap.makeImage()
+    }
+}
+
+extension CALayer {
+    func spin(_ frames: [CGImage], from start: CFTimeInterval = 0) {
+        let cycle = LoomSpinnerCycle(frames: frames.count)
+        contents = frames[0]
+        let a = CAKeyframeAnimation(keyPath: "contents")
+        a.values = frames
+        a.calculationMode = .discrete
+        a.keyTimes = cycle.keyTimes.map { NSNumber(value: $0) }
+        a.duration = cycle.duration
+        a.repeatCount = .infinity
+        a.beginTime = start
+        a.isRemovedOnCompletion = false
+        if #available(macOS 12.0, *) {
+            a.preferredFrameRateRange = CAFrameRateRange(minimum: LoomSpinnerCycle.framesPerSecond, maximum: LoomSpinnerCycle.framesPerSecond, preferred: LoomSpinnerCycle.framesPerSecond)
+        }
+        add(a, forKey: "spin")
     }
 }
 

@@ -46,6 +46,7 @@ public enum LoomLiveResizeEvent {
 }
 
 extension LoomView: LoomHitWalkHost {}
+extension LoomView: LoomScaledDocument {}
 
 public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, LoomHorizontalScrollConsumer {
     private var storedRuntime: LoomRuntime
@@ -153,7 +154,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public var nativesFollowPaintOrder = false
     public var nativeMovesFollowCurve = false
     public var nativeAppearanceSpringPivot: ((Element, NSView) -> CGPoint?)?
-    public var dragThreshold: CGFloat = 3
+    public var dragThreshold: CGFloat = LoomPressTravel.dragThreshold
     public var imageReleaseDelay: TimeInterval? = LoomView.defaultImageReleaseDelay {
         didSet { noteImageVisibility() }
     }
@@ -490,19 +491,19 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         weak var window: NSWindow?
         let checksWindowHit: Bool
         private let windowOrigin: CGPoint?
-        private let start: CGPoint
-        private var didDrag = false
+        private var travel: LoomPressTravel
+        private var windowMoved = false
         private var moveObserver: NSObjectProtocol?
 
         init(window: NSWindow?, start: CGPoint, checksWindowHit: Bool) {
             self.window = window
-            self.start = start
+            travel = LoomPressTravel(from: start)
             self.checksWindowHit = checksWindowHit
             windowOrigin = window?.frame.origin
             if let window {
                 moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self] _ in
                     guard let self, self.window?.frame.origin != self.windowOrigin else { return }
-                    self.didDrag = true
+                    self.windowMoved = true
                 }
             }
         }
@@ -512,14 +513,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
 
         var hasDragged: Bool {
-            didDrag || window?.frame.origin != windowOrigin
+            travel.isDrag || windowMoved || window?.frame.origin != windowOrigin
         }
 
         func trackDrag(to point: CGPoint, threshold: CGFloat) {
-            guard !didDrag, point != start else { return }
-            let dx = point.x - start.x
-            let dy = point.y - start.y
-            didDrag = dx * dx + dy * dy >= threshold * threshold
+            travel.move(to: point, threshold: threshold)
         }
     }
 
@@ -849,7 +847,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var fallbackSecrets: [ObjectIdentifier: LoomFieldSecretInput] = [:]
     let followedOpacity = LoomFollowedOpacity()
     let followedTargets = LoomFollowTargets()
-    let viewportFollowers = NSHashTable<NSView>.weakObjects()
+    let viewportFollowers = NSHashTable<AnyObject>.weakObjects()
     var followSuppressed: [ObjectIdentifier: CFTimeInterval] = [:]
     var cubeFollowers = Set<ObjectIdentifier>()
     private(set) var nativeStamps: [ObjectIdentifier: NativeStamp] = [:]
@@ -1567,9 +1565,20 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         onHostLayout?()
     }
 
-    weak var scaleController: LoomWindowScale?
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let route = { self.routedHit(point) { super.hitTest(point) }?.appKitView }
+        return hostHitTest.map { $0(point, route) } ?? route()
+    }
 
-    func prepareScale(_ metrics: LoomInterfaceScale) -> Bool {
+    package weak var scaleController: LoomWindowScale?
+    public package(set) var isRescaling: Bool {
+        get { renderer.rescaling }
+        set { renderer.rescaling = newValue }
+    }
+    package var isCommitted: Bool { committed }
+    package func renderAtNewScale() { update(force: true) }
+
+    package func prepareScale(_ metrics: LoomInterfaceScale) -> Bool {
         let changed = renderer.interfaceScale != metrics.factor
         if changed { layerScroll?.stopGlide(touching: true, reason: "scale") }
         renderer.interfaceScale = metrics.factor
@@ -2431,8 +2440,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             }
             if !adoptedNativeIds.isEmpty { adoptedNativeIds.remove(id) }
             if let pressedBy {
-                pressedBy.views.add(control.view)
-                followPress(control.view, pressedBy, spring: nil)
+                pressedBy.views.insert(control.view)
+                followPress(control.view.layer, fallback: control.view.superview?.layer, pressedBy, spring: nil)
             }
             let keyframeMask = control.followsAncestorMotion && e.kind == .media ? LoomKeyframeGeometry.detachMask(from: control.view.layer) : nil
             if e.kind == .media {
@@ -3629,11 +3638,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                   let windowPress, self.windowPointerPress === windowPress, !windowPress.hasDragged else { return }
             if windowPress.checksWindowHit {
                 guard let hit = self.windowPointerHit(e, in: windowPress) else { return }
-                let radius = 2 * self.renderer.interfaceScale
+                let radius = LoomPressTravel.longPressTolerance * self.renderer.interfaceScale
                 let tolerance = CGRect(x: hit.cursor.x - radius, y: hit.cursor.y - radius, width: 2 * radius, height: 2 * radius)
                 guard NSPointInRect(windowPoint, tolerance) else { return }
             } else {
-                guard abs(self.pointer.x - self.pressPoint.x) <= 2, abs(self.pointer.y - self.pressPoint.y) <= 2 else { return }
+                guard LoomPressTravel.isStill(self.pointer, from: self.pressPoint) else { return }
             }
             self.firedLongPress = true
             self.armDragAfterLongPress(e)
@@ -3815,7 +3824,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     private func resolvedCursor(at p: CGPoint) -> NSCursor? {
-        if let cursor = keyEntryCursor(at: p) { return cursor }
+        if let cursor = keyEntryCursorName(at: p).flatMap(LoomHostCursor.named) { return cursor }
         if let pointerCursor { return textActionCursor(at: p) ?? pointerCursor(p) }
         return textCursor(at: p) ?? elementCursor(at: p)
     }
@@ -4490,7 +4499,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let name = LoomPlugins.keyName(event)
         if down {
             if focusTakesKey(name) { keyDown(with: event) }
-            else { _ = handle("key", [.string(name), LoomView.keyModifiers(event.modifierFlags), .bool(event.isARepeat)]) }
+            else { _ = handle("key", [.string(name), LoomView.keyModifiers(event.eventModifiers), .bool(event.isARepeat)]) }
         } else {
             _ = handle("keyUp", [.string(name)])
         }
@@ -4510,7 +4519,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if event.keyCode == 53 { releasePointerLock() }
         if !plugins.isEmpty, plugins.contains(where: { $0.keyDown(self, event: event) }) { return }
         if routesKeys, let name = LoomView.keyName(event) ?? (routesShortcutKeys ? LoomView.shortcutKeyName(event) : nil), !focusTakesKey(name),
-           handleTaking("key", [.string(name), LoomView.keyModifiers(event.modifierFlags), .bool(event.isARepeat)], directInput: routesShortcutKeys && !event.isARepeat) { return }
+           handleTaking("key", [.string(name), LoomView.keyModifiers(event.eventModifiers), .bool(event.isARepeat)], directInput: routesShortcutKeys && !event.isARepeat) { return }
         if focused == nil, layerScrollMotion.keyDown(event) { return }
         switch event.keyCode {
         case 48:
