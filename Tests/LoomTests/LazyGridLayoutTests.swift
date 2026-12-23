@@ -3,6 +3,17 @@ import XCTest
 @testable import LoomCompiler
 
 final class LazyGridLayoutTests: XCTestCase {
+    func testSectionCursorHandlesPinnedHeadersAndOutOfOrderCells() {
+        for headers in [[], [0], [3, 4, 10, 23], [0, 1, 2, 20, 21, 22]] {
+            var cursor = GridSectionCursor(headers)
+            for index in Array(0...28) + [2, 21, 4, 4, 0, 23, 3, 27] + Array((0...28).reversed()) {
+                let start = headers.last(where: { $0 < index }).map { $0 + 1 } ?? 0
+                let expected = headers.contains(index) ? nil : (index - start) % 4
+                XCTAssertEqual(cursor.column(index, columns: 4), expected)
+            }
+        }
+    }
+
     private func runtime(_ source: String, items: [Value]) throws -> (LoomRuntime, LayoutEngine) {
         let rt = LoomRuntime(document: try LoomCompiler.compile(source))
         rt.set("items", .list(items))
@@ -518,6 +529,23 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(fe.gridColumn(5), 1)
         XCTAssertEqual(fe.gridRowStart(5), 4)
         XCTAssertEqual(fe.gridCellRect(5), CGRect(x: 82, y: 82, width: 74, height: 50))
+    }
+
+    func testUnmeasuredStickyHeadersUseTheGridHeaderHeight() throws {
+        let sticky = source.replacingOccurrences(of: ".section()", with: ".section().sticky()")
+        let rt = LoomRuntime(document: try LoomCompiler.compile(sticky))
+        rt.set("items", .list((0..<6).map { cell($0, head: $0.isMultiple(of: 2)) }))
+        _ = rt.flush()
+        let rows = try forEach(rt)
+        rt.realize(rows, row: 0)
+        rt.realize(rows, row: 1)
+        _ = rt.flush()
+        LayoutEngine(measurer: FixedMeasurer()).layout(rt.root, in: CGSize(width: 320, height: 480))
+        XCTAssertFalse(LayoutEngine.measured(rows.rowHeights[2]))
+        XCTAssertEqual(rows.gridCellRect(2)?.height, 24)
+        XCTAssertEqual(rows.stickyHeader(top: 160)?.y, 160)
+        XCTAssertEqual(rows.stickyHeader(top: 190)?.y, 172)
+        XCTAssertEqual(rows.stickyHeader(top: 270)?.y, 258)
     }
 
     func testSectionsRestartColumns() throws {
