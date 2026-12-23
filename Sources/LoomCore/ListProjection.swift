@@ -206,6 +206,13 @@ struct ListProjection {
     }
 
     private mutating func mergeSorted(_ added: [UInt32]) {
+        if added.count >= 16, let first = added.first, let last = added.last {
+            let slot = insertionIndex(Int(last))
+            if slot == 0 || Self.precedes(Int(positions[slot - 1]), Int(first), keys: sortKeys) {
+                positions.insert(contentsOf: added, at: slot)
+                return
+            }
+        }
         var end = positions.count
         positions.append(contentsOf: added)
         for i in added.indices.reversed() {

@@ -107,6 +107,21 @@ final class ProjectionShiftTests: XCTestCase {
         XCTAssertNil(projection.apply(overBudget, to: source, source: [2, 4, 2, 7, 4], evaluate: evaluate))
     }
 
+    func testSortedPageFitsBetweenTiedRows() throws {
+        let source = (0..<40).map(Value.int)
+        let page = (40..<72).map(Value.int)
+        func evaluate(_ item: Value) -> (Value, Int)? { (.int(1), 1) }
+        for start in [0, 17, source.count] {
+            var projection = try XCTUnwrap(ListProjection(operation: .sortBy, source: source, overhead: 0, evaluate: evaluate))
+            var expanded = source
+            expanded.insert(contentsOf: page, at: start)
+            let ops = page.reversed().map { ResolvedListOp.insert(at: start, item: $0) }
+            let batch = PendingListOpBatch(oldCount: source.count, ops: ops, structural: true, rekeyedLists: [])
+            XCTAssertEqual(projection.apply(batch, to: source, source: expanded, evaluate: evaluate), expanded)
+            XCTAssertEqual(projection.items(in: expanded), expanded)
+        }
+    }
+
     func testSortedPagesPreserveTieOrderAndChargeInInputOrder() throws {
         let source = (0..<180).map(Value.int)
         let page = (180..<221).map(Value.int)
