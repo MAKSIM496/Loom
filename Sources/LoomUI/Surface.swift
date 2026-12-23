@@ -423,7 +423,7 @@ extension Renderer {
         c.redRange = range
         c.greenRange = range
         c.blueRange = range
-        let size = n("size", 8)
+        let size = LoomSurfaceValues.particleSize(n("size", 8), scale: scale)
         let name = (LoomSurfaceValues.field(v, "image") ?? LoomSurfaceValues.field(defaults, "image"))?.text ?? (e.kind == .particles ? e.style.image : "")
         c.contents = name.isEmpty ? Renderer.dot(size: size, scale: scale) : (theme.images?(name) ?? ImageLayer.render(name, size: CGSize(width: size, height: size), color: LoomTheme.rgb(0xFFFFFF), scale: scale, weight: nil))
         c.contentsScale = scale

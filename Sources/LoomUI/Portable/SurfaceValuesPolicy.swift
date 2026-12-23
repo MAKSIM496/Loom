@@ -2,6 +2,13 @@ import Foundation
 import LoomCore
 
 enum LoomSurfaceValues {
+    static func particleSize(_ size: CGFloat, scale: CGFloat) -> CGFloat {
+        let pixels = size * scale
+        guard pixels.isFinite, abs(pixels) <= CGFloat(LoomRuntimeLimits.bitmapSide),
+              pixels * pixels <= CGFloat(LoomRuntimeLimits.bitmapPixels) else { return 8 }
+        return size
+    }
+
     static func field(_ v: Value, _ names: String...) -> Value? {
         guard case let .record(r) = v else { return nil }
         for n in names { if let x = r[n] { return x } }

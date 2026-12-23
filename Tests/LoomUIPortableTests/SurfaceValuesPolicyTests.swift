@@ -3,6 +3,15 @@ import LoomCore
 import XCTest
 
 final class SurfaceValuesPolicyTests: XCTestCase {
+    func testParticleSizeChecksTheScaledBitmapBeforeRasterization() {
+        for size in [CGFloat.nan, .infinity, -.infinity, 1e300, .greatestFiniteMagnitude] {
+            XCTAssertEqual(LoomSurfaceValues.particleSize(size, scale: 2), 8)
+        }
+        XCTAssertEqual(LoomSurfaceValues.particleSize(3.5, scale: 2), 3.5)
+        XCTAssertEqual(LoomSurfaceValues.particleSize(2048, scale: 2), 2048)
+        XCTAssertEqual(LoomSurfaceValues.particleSize(2049, scale: 2), 8)
+    }
+
     func testGlassFieldsAndUnplaced() {
         let v = Value.record(["radius": .null, "cornerRadius": .int(6), "x": .int(2), "playing": .bool(true)])
         XCTAssertEqual(LoomSurfaceValues.field(v, "radius", "cornerRadius"), .null)

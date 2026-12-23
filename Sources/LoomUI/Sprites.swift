@@ -116,7 +116,7 @@ final class LoomSpriteView: SKView {
         } else {
             node = SKEmitterNode()
             func n(_ key: String, _ d: CGFloat) -> CGFloat { LoomSurfaceValues.number(v, key, default: d) }
-            let size = n("size", 8)
+            let size = LoomSurfaceValues.particleSize(n("size", 8), scale: scale)
             let imageName = LoomSurfaceValues.field(v, "image")?.text ?? name
             let image = imageName.isEmpty ? Renderer.dot(size: size, scale: scale) : (theme.images?(imageName) ?? ImageLayer.render(imageName, size: CGSize(width: size, height: size), color: LoomTheme.rgb(0xFFFFFF), scale: scale, weight: nil))
             if let image = image {
