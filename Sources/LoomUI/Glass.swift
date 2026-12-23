@@ -28,9 +28,9 @@ final class LoomGlass {
     private var sized: [CALayer] = []
     private var rounded: [CALayer] = []
     private var backdrop: CALayer?
-    private var size: CGSize = .zero
-    private var radius: CGFloat = -1
-    private var fallback = false
+    private var layerLayout = LoomGlassLayerLayout()
+    private var surface = LoomGlassTemplatePlan.Surface.template
+    private var fallback: Bool { surface != .template }
     private var fill: CAShapeLayer?
 
     init() {
@@ -39,20 +39,29 @@ final class LoomGlass {
         root.isGeometryFlipped = true
     }
 
+    private func setSurface(_ next: LoomGlassTemplatePlan.Surface, tint: CGColor?) {
+        if fallback && next == .template {
+            root.removeAnimation(forKey: "cornerRadius")
+            root.cornerRadius = 0
+        }
+        surface = next
+        root.backgroundColor = next == .rounded ? tint : nil
+        root.borderWidth = next.borderWidth
+        root.masksToBounds = next.masksToBounds
+    }
+
     func configure(key: LoomGlassKey, tint: CGColor, border: CGColor) {
-        guard key != self.key else { return }
+        guard let replacement = LoomGlassTemplatePlan.replacement(for: key, replacing: self.key, clone: LoomGlassTemplates.clone) else { return }
         self.key = key
         root.sublayers = nil
         fill = nil
         sized = []
         rounded = []
         backdrop = nil
-        size = .zero
-        radius = -1
-        if !key.shaped, let parts = LoomGlassTemplates.clone(key) {
-            fallback = false
-            root.backgroundColor = nil
-            root.borderWidth = 0
+        layerLayout = LoomGlassLayerLayout()
+        setSurface(replacement.surface, tint: tint)
+        if replacement.surface == .template {
+            root.borderColor = nil
             root.backgroundFilters = nil
             func walk(_ l: CALayer) {
                 l.delegate = LoomActionlessDelegate.shared
@@ -61,90 +70,68 @@ final class LoomGlass {
                 if (l.filters as? [NSObject])?.contains(where: { ($0.value(forKey: "name") as? String) == LoomGlassTemplatePlan.backdropFilterName }) == true { backdrop = l }
                 for s in l.sublayers ?? [] { walk(s) }
             }
-            for p in parts {
+            for p in replacement.layers {
                 walk(p)
                 if !sized.contains(where: { $0 === p }) { sized.append(p) }
                 root.addSublayer(p)
             }
         } else {
-            fallback = true
-            root.backgroundColor = tint
             root.borderColor = border
-            root.borderWidth = 0.5
-            if let f = LoomAlphaFilter.blur(20) { root.backgroundFilters = [f] }
-            root.masksToBounds = true
+            root.backgroundFilters = LoomAlphaFilter.blur(20).map { [$0] }
         }
-    }
-
-    static func metrics(_ size: CGSize) -> (bleed: CGFloat, refraction: CGFloat, refractionHeight: CGFloat) {
-        LoomGlassMetrics.metrics(size)
     }
 
     func layout(size: CGSize, radius: CGFloat, curve: LoomCurve?) {
-        let r = max(0, min(radius, min(size.width, size.height) / 2))
-        guard size != self.size || r != self.radius else { return }
-        let fromSize = self.size, fromRadius = self.radius
-        let animate = curve != nil && fromSize != .zero
-        self.size = size
-        self.radius = r
-        let rect = CGRect(origin: .zero, size: size)
-        root.frame = rect
+        guard let update = layerLayout.update(size: size, radius: radius, animated: curve != nil, includesBackdrop: !fallback && backdrop != nil) else { return }
+        let animationCurve = update.animationStartRadius == nil ? nil : curve
+        root.frame = update.frame
         if fallback {
-            if animate, let c = curve {
-                root.add(c.animation(keyPath: "cornerRadius", from: fromRadius), forKey: "cornerRadius")
+            if let c = animationCurve, let start = update.animationStartRadius {
+                root.add(c.animation(keyPath: "cornerRadius", from: start), forKey: "cornerRadius")
             }
-            root.cornerRadius = r
+            root.cornerRadius = update.radius
             return
         }
         for l in sized {
-            if animate, let c = curve {
+            if let c = animationCurve {
                 let from = l.presentation() ?? l
                 l.add(c.animation(keyPath: "bounds", from: NSValue(rect: from.bounds)), forKey: "bounds")
                 l.add(c.animation(keyPath: "position", from: NSValue(point: from.position)), forKey: "position")
             }
-            l.frame = rect
+            l.frame = update.frame
         }
         for l in rounded {
-            if animate, let c = curve {
+            if let c = animationCurve {
                 l.add(c.animation(keyPath: "cornerRadius", from: (l.presentation() ?? l).cornerRadius), forKey: "cornerRadius")
             }
-            l.cornerRadius = r
+            l.cornerRadius = update.radius
         }
-        if let b = backdrop {
-            let m = LoomGlass.metrics(size)
-            let values: [(String, CGFloat)] = [("inputBleedAmount", m.bleed), ("inputBleedHeight", m.bleed), ("inputInnerRefractionAmount", m.refraction), ("inputInnerRefractionHeight", m.refractionHeight)]
-            let old = animate ? LoomGlass.metrics(fromSize) : m
-            let oldValues: [CGFloat] = [old.bleed, old.bleed, old.refraction, old.refractionHeight]
-            for (i, (name, v)) in values.enumerated() {
+        if let b = backdrop, let parameters = update.backdrop {
+            parameters.forEachParameter { name, value, start in
                 let path = "filters.glassBackground.\(name)"
-                if animate, let c = curve, oldValues[i] != v {
-                    b.add(c.animation(keyPath: path, from: oldValues[i]), forKey: path)
+                if let c = animationCurve, let start {
+                    b.add(c.animation(keyPath: path, from: start), forKey: path)
                 }
-                b.setValue(v, forKeyPath: path)
+                b.setValue(value, forKeyPath: path)
             }
         }
     }
 
     func outline(_ path: CGPath?, tint: CGColor?) {
-        guard fallback else { return }
-        guard let path, let tint else {
-            if let fill {
-                fill.removeFromSuperlayer()
-                self.fill = nil
-                root.backgroundColor = tint
-                root.borderWidth = 0.5
-                root.masksToBounds = true
+        let next = surface.withOutline(hasPath: path != nil, hasTint: tint != nil)
+        if next != surface {
+            setSurface(next, tint: tint)
+            if next == .rounded {
+                fill?.removeFromSuperlayer()
+                fill = nil
             }
-            return
         }
+        guard next == .outline, let path, let tint else { return }
         let layer = fill ?? LoomGlassOutlineMask()
         if fill == nil {
             fill = layer
             root.insertSublayer(layer, at: 0)
         }
-        root.backgroundColor = nil
-        root.borderWidth = 0
-        root.masksToBounds = false
         layer.frame = root.bounds
         layer.path = path
         layer.fillColor = tint
