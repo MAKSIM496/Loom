@@ -3,6 +3,27 @@ import XCTest
 @testable import LoomCore
 
 final class ProjectionShiftTests: XCTestCase {
+    func testHiddenEditsShiftOnlyFollowingVisiblePositions() throws {
+        func evaluate(_ item: Value) -> (Value, Int)? { (.bool(item.isTruthy), 1) }
+        let source: [Value] = [1, 0, 2, 0, 3, 0]
+        let visible: [Value] = [1, 2, 3]
+        for start in 0...source.count {
+            for count in [1, 3] {
+                var projection = try XCTUnwrap(ListProjection(operation: .filter, source: source, overhead: 0, evaluate: evaluate))
+                var expanded = source
+                expanded.insert(contentsOf: repeatElement(.int(0), count: count), at: start)
+                let inserts = (0..<count).map { ResolvedListOp.insert(at: start + $0, item: .int(0)) }
+                let add = PendingListOpBatch(oldCount: source.count, ops: inserts, structural: true, rekeyedLists: [])
+                XCTAssertEqual(projection.apply(add, to: visible, source: expanded, evaluate: evaluate), visible)
+                XCTAssertEqual(projection.items(in: expanded), visible)
+                let removals = Array(repeating: ResolvedListOp.remove(at: start), count: count)
+                let remove = PendingListOpBatch(oldCount: expanded.count, ops: removals, structural: true, rekeyedLists: [])
+                XCTAssertEqual(projection.apply(remove, to: visible, source: source, evaluate: evaluate), visible)
+                XCTAssertEqual(projection.items(in: source), visible)
+            }
+        }
+    }
+
     func testReversedFilterPageKeepsHiddenRowCostsInSourceOrder() throws {
         func evaluate(_ item: Value) -> (Value, Int)? {
             guard case let .int(cost) = item else { return nil }

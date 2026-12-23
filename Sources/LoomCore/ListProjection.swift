@@ -93,7 +93,18 @@ struct ListProjection {
         return index
     }
 
+    private mutating func shiftFiltered(from index: Int, by delta: Int) {
+        let offset = UInt32(truncatingIfNeeded: delta)
+        for i in index..<positions.count {
+            positions[i] &+= offset
+        }
+    }
+
     private mutating func shift(at position: Int, by delta: Int) {
+        if operation == .filter {
+            shiftFiltered(from: insertionIndex(position), by: delta)
+            return
+        }
         let threshold = UInt32(position)
         for index in positions.indices where positions[index] >= threshold {
             positions[index] = UInt32(Int(positions[index]) + delta)
@@ -164,7 +175,7 @@ struct ListProjection {
                 addedItems.reverse()
             }
             let index = insertionIndex(start)
-            if start < sourceCount { shift(at: start, by: ops.count) }
+            shiftFiltered(from: index, by: ops.count)
             costs.insert(contentsOf: addedCosts, at: start)
             positions.insert(contentsOf: addedPositions, at: index)
             items.insert(contentsOf: addedItems, at: index)
@@ -175,7 +186,7 @@ struct ListProjection {
             costs.removeSubrange(range)
             positions.removeSubrange(visible)
             items.removeSubrange(visible)
-            if range.upperBound < sourceCount { shift(at: range.upperBound, by: -range.count) }
+            shiftFiltered(from: visible.lowerBound, by: -range.count)
             sourceCount -= range.count
         }
         return totalCost <= VM.stepLimit
