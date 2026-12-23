@@ -3,6 +3,29 @@ import XCTest
 @testable import LoomCore
 
 final class ProjectionShiftTests: XCTestCase {
+    func testAllVisibleFilterKeepsUpdatedRowsWhenAWriteHidesOne() throws {
+        func evaluate(_ item: Value) -> (Value, Int)? { (.bool(item.isTruthy), 1) }
+        let initial: [Value] = [1, 2, 3, 4]
+        var projection = try XCTUnwrap(ListProjection(operation: .filter, source: initial, overhead: 0, evaluate: evaluate))
+        var rows = initial
+        var source = initial
+        for writes in [[(0, 5), (1, 6)], [(1, 7), (0, 0), (0, 8), (0, 9), (3, 0)], [(3, 10)], [(2, 11)]] {
+            let ops = writes.map { index, value in
+                source[index] = .int(value)
+                return ResolvedListOp.update(at: index, item: source[index], changedFields: nil)
+            }
+            let batch = PendingListOpBatch(oldCount: source.count, ops: ops, structural: false, rekeyedLists: [])
+            var seen = [Value]()
+            rows = try XCTUnwrap(projection.apply(batch, to: rows, source: source) { item in
+                seen.append(item)
+                return evaluate(item)
+            })
+            XCTAssertEqual(seen, writes.map { .int($0.1) })
+            XCTAssertEqual(rows, source.filter { $0.isTruthy })
+            XCTAssertEqual(projection.items(in: source), rows)
+        }
+    }
+
     func testSortedUpdatesMatchStableSortForEverySmallRankChange() throws {
         func evaluate(_ item: Value) -> (Value, Int)? { (.int(item.asInt! / 10), 1) }
         let initial: [Value] = [30, 11, 52, 33, 14, 75]

@@ -50,7 +50,8 @@ struct ListProjection {
     }
 
     func items(in source: [Value]) -> [Value] {
-        positions.map { source[Int($0)] }
+        if operation == .filter && positions.count == sourceCount && source.count == sourceCount { return source }
+        return positions.map { source[Int($0)] }
     }
 
     private mutating func accepts(_ key: Value) -> Bool {
@@ -251,7 +252,8 @@ struct ListProjection {
 
     mutating func apply(_ batch: PendingListOpBatch, to previous: [Value], source: [Value], evaluate: (Value) -> (Value, Int)?) -> [Value]? {
         guard batch.oldCount == sourceCount, previous.count == positions.count else { return nil }
-        var items = previous
+        var usingSource = operation == .filter && !batch.structural && positions.count == sourceCount && source.count == sourceCount
+        var items = usingSource ? source : previous
         if operation == .filter || batch.ops.count >= 16, let page = Page(batch.ops) {
             if operation == .sortBy {
                 guard applySortedPage(page, ops: batch.ops, evaluate: evaluate), source.count == sourceCount else { return nil }
@@ -292,6 +294,10 @@ struct ListProjection {
                 guard let (key, cost) = evaluate(item), let storedCost = UInt8(exactly: cost) else { return nil }
                 totalCost += cost - Int(costs[position])
                 costs[position] = storedCost
+                if usingSource {
+                    if key.isTruthy { continue }
+                    usingSource = false
+                }
                 if operation == .sortBy {
                     guard accepts(key) else { return nil }
                     if shiftedRows >= shiftLimit {
