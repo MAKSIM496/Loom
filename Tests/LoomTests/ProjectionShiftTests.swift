@@ -3,6 +3,22 @@ import XCTest
 @testable import LoomCore
 
 final class ProjectionShiftTests: XCTestCase {
+    func testSortedRankChangesAcrossBothNeighboursAndTies() throws {
+        func evaluate(_ item: Value) -> (Value, Int)? { (.int(item.asInt! / 10), 1) }
+        var source: [Value] = [400, 201, 602, 803]
+        var projection = try XCTUnwrap(ListProjection(operation: .sortBy, source: source, overhead: 0, evaluate: evaluate))
+        var rows = projection.items(in: source)
+        for (index, value) in [(0, 500), (1, 301), (3, 903), (0, 600), (0, 300), (3, 603), (1, 701), (2, 302)] {
+            source[index] = .int(value)
+            let op = ResolvedListOp.update(at: index, item: source[index], changedFields: nil)
+            let batch = PendingListOpBatch(oldCount: source.count, ops: [op], structural: false, rekeyedLists: [])
+            rows = try XCTUnwrap(projection.apply(batch, to: rows, source: source, evaluate: evaluate))
+            let expected = source.sorted { $0.asInt! / 10 < $1.asInt! / 10 }
+            XCTAssertEqual(rows, expected)
+            XCTAssertEqual(projection.items(in: source), expected)
+        }
+    }
+
     func testHiddenEditsShiftOnlyFollowingVisiblePositions() throws {
         func evaluate(_ item: Value) -> (Value, Int)? { (.bool(item.isTruthy), 1) }
         let source: [Value] = [1, 0, 2, 0, 3, 0]

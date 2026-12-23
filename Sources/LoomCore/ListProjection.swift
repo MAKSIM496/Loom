@@ -299,9 +299,14 @@ struct ListProjection {
                         items[index] = item
                         continue
                     }
+                    sortKeys[position] = key
+                    if (index == 0 || Self.precedes(Int(positions[index - 1]), position, keys: sortKeys))
+                        && (index + 1 == positions.count || Self.precedes(position, Int(positions[index + 1]), keys: sortKeys)) {
+                        items[index] = item
+                        continue
+                    }
                     positions.remove(at: index)
                     items.remove(at: index)
-                    sortKeys[position] = key
                     let destination = insert(position, item: item, into: &items)
                     shiftedRows += (positions.count - 1 - index) + (positions.count - 1 - destination)
                 } else if key.isTruthy && visible {
