@@ -637,6 +637,19 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(rows.totalHeight, 236)
     }
 
+    func testGridIndexRejectsStaleOffsetsAfterReplacingItems() throws {
+        let (rt, engine) = try runtime(source, items: (0..<10).map { cell($0) })
+        let rows = try forEach(rt)
+        let point = CGPoint(x: 300, y: 1_000)
+        XCTAssertEqual(rows.gridIndex(at: point), 9)
+        rt.set("items", .list([cell(0), cell(1)]))
+        _ = rt.flush()
+        XCTAssertEqual(rows.rowCount, 2)
+        XCTAssertNil(rows.gridIndex(at: point))
+        realiseAll(rt, engine)
+        XCTAssertEqual(rows.gridIndex(at: point), 1)
+    }
+
     func testUniformSectionsWithPartialRowsOnColumnChange() throws {
         let grid = "state cols = 3\n" + source.replacingOccurrences(of: "columns: 4", with: "columns: cols, cellHeight: 50")
         let (rt, engine) = try runtime(grid, items: (0..<10).map { cell($0, head: [4, 5, 9].contains($0)) })

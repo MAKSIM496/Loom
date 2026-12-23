@@ -99,7 +99,7 @@ extension Element {
     public func gridIndex(at p: CGPoint) -> Int? {
         guard let g = gridGeometry else { return nil }
         let offsets = rowOffsets
-        guard let first = offsets.first else { return nil }
+        guard offsets.count == rowCount, let first = offsets.first else { return nil }
         let last = max(0, offsets.upperBound(of: p.y < first ? first : p.y) - 1)
         let (section, header) = gridSectionStart(last)
         if header { return last }
