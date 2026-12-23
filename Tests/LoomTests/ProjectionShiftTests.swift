@@ -3,6 +3,27 @@ import XCTest
 @testable import LoomCore
 
 final class ProjectionShiftTests: XCTestCase {
+    func testSortedUpdatesMatchStableSortForEverySmallRankChange() throws {
+        func evaluate(_ item: Value) -> (Value, Int)? { (.int(item.asInt! / 10), 1) }
+        let initial: [Value] = [30, 11, 52, 33, 14, 75]
+        for index in initial.indices {
+            for rank in 0...8 {
+                var projection = try XCTUnwrap(ListProjection(operation: .sortBy, source: initial, overhead: 0, evaluate: evaluate))
+                var source = initial
+                var rows = projection.items(in: source)
+                for value in [Value.int(rank * 10 + index), initial[index]] {
+                    source[index] = value
+                    let op = ResolvedListOp.update(at: index, item: value, changedFields: nil)
+                    let batch = PendingListOpBatch(oldCount: source.count, ops: [op], structural: false, rekeyedLists: [])
+                    rows = try XCTUnwrap(projection.apply(batch, to: rows, source: source, evaluate: evaluate))
+                    let expected = source.sorted { $0.asInt! / 10 < $1.asInt! / 10 }
+                    XCTAssertEqual(rows, expected)
+                    XCTAssertEqual(projection.items(in: source), expected)
+                }
+            }
+        }
+    }
+
     func testSortedRankChangesAcrossBothNeighboursAndTies() throws {
         func evaluate(_ item: Value) -> (Value, Int)? { (.int(item.asInt! / 10), 1) }
         var source: [Value] = [400, 201, 602, 803]

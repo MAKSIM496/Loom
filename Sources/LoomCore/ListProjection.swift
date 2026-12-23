@@ -78,6 +78,18 @@ struct ListProjection {
         return low
     }
 
+    private func nearbyDestination(of position: Int, at index: Int) -> Int? {
+        if index > 0 && Self.precedes(position, Int(positions[index - 1]), keys: sortKeys) {
+            if index > 1 && Self.precedes(position, Int(positions[index - 2]), keys: sortKeys) { return nil }
+            return index - 1
+        }
+        if index + 1 < positions.count && Self.precedes(Int(positions[index + 1]), position, keys: sortKeys) {
+            if index + 2 < positions.count && Self.precedes(Int(positions[index + 2]), position, keys: sortKeys) { return nil }
+            return index + 1
+        }
+        return index
+    }
+
     private mutating func take(_ position: Int, from items: inout [Value]) -> Value? {
         let index = insertionIndex(position)
         guard positions.indices.contains(index), positions[index] == UInt32(position) else { return nil }
@@ -300,9 +312,12 @@ struct ListProjection {
                         continue
                     }
                     sortKeys[position] = key
-                    if (index == 0 || Self.precedes(Int(positions[index - 1]), position, keys: sortKeys))
-                        && (index + 1 == positions.count || Self.precedes(position, Int(positions[index + 1]), keys: sortKeys)) {
+                    if let destination = nearbyDestination(of: position, at: index) {
                         items[index] = item
+                        if index != destination {
+                            positions.swapAt(index, destination)
+                            items.swapAt(index, destination)
+                        }
                         continue
                     }
                     positions.remove(at: index)
