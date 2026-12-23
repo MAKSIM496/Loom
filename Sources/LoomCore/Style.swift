@@ -3144,7 +3144,7 @@ public struct Style: Hashable {
         case .pager: pager = v.isTruthy
         case .elastic: elastic = LoomElastic(v)
         case .position: position = v == .null ? nil : v.asDouble.flatMap { $0.isFinite ? $0 : nil }
-        case .lineWidth: lineWidth = v == .null ? nil : v.asDouble.map { CGFloat($0) }
+        case .lineWidth: lineWidth = Style.finite(v)
         case .knob: knob = Style.finite(v).flatMap { $0 > 0 ? CGFloat($0) : nil }
         case .origin: origin = Style.finite(v).map { Double($0) }
         case .step: step = v == .null ? nil : v.asDouble
