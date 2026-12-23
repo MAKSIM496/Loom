@@ -637,6 +637,18 @@ final class LazyGridLayoutTests: XCTestCase {
         XCTAssertEqual(rows.totalHeight, 236)
     }
 
+    func testUniformSectionsWithPartialRowsOnColumnChange() throws {
+        let grid = "state cols = 3\n" + source.replacingOccurrences(of: "columns: 4", with: "columns: cols, cellHeight: 50")
+        let (rt, engine) = try runtime(grid, items: (0..<10).map { cell($0, head: [4, 5, 9].contains($0)) })
+        let rows = try forEach(rt)
+        XCTAssertEqual(rows.rowOffsets, [0, 0, 0, 62, 124, 160, 196, 196, 196, 258])
+        rt.set("cols", .int(2))
+        _ = rt.flush()
+        engine.layout(rt.root, in: CGSize(width: 320, height: 480))
+        XCTAssertEqual(rows.rowOffsets, [0, 0, 62, 62, 124, 160, 196, 196, 258, 320])
+        XCTAssertEqual(rows.totalHeight, 344)
+    }
+
     func testUniformGridResizesEvictedCellsWithoutMovingTheSectionWhenTheyReturn() throws {
         let (rt, engine) = try runtime("""
         state items = []

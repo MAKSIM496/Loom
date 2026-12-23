@@ -253,16 +253,24 @@ extension LayoutEngine {
                 if uniform && end == n {
                     let pitch = g.cellHeight + g.rowSpacing
                     let rows = (n - i + cols - 1) / cols
+                    var start = i
                     for row in 0..<rows {
-                        let start = i + row * cols
+                        let stop = min(start + cols, n)
                         let offset = i == 0 ? CGFloat(row) * pitch : y + CGFloat(row) * pitch
-                        for k in start..<min(start + cols, n) { os[k] = offset }
+                        for k in start..<stop { os[k] = offset }
+                        start = stop
                     }
                     y += CGFloat(rows) * pitch
                     break
                 }
                 while i < end {
                     let stop = min(i + cols, end)
+                    if uniform {
+                        for k in i..<stop { os[k] = y }
+                        y += g.cellHeight + g.rowSpacing
+                        i = stop
+                        continue
+                    }
                     var rowH: CGFloat = 0
                     while i < stop {
                         os[i] = y
