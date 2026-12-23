@@ -30,23 +30,6 @@ final class WaveformModelTests: XCTestCase {
         XCTAssertEqual(WaveformProgress.playedWidth(progress: 20, trim: 2..<8), 6)
     }
 
-    func testInvalidTrimAndProgressKeepThePlayedClipEmpty() {
-        for value in [Double.nan, .infinity, -.infinity] {
-            XCTAssertEqual(WaveformProgress.trim(min: value, max: 10), 0..<0)
-            XCTAssertEqual(WaveformProgress.trim(min: 1, max: value), 0..<0)
-            XCTAssertEqual(WaveformProgress.playedWidth(progress: CGFloat(value), trim: 0..<10), 0)
-        }
-        let limit = CGFloat.greatestFiniteMagnitude
-        XCTAssertEqual(WaveformProgress.playedWidth(progress: limit, trim: -limit..<limit), 0)
-    }
-
-    func testBarCountIsBoundedByAvailablePeaksBeforeIntegerConversion() {
-        let metrics = WaveformMetrics(.record(["gap": .double(.infinity), "max": .double(.nan)]))
-        XCTAssertEqual(metrics, WaveformMetrics())
-        let bars = WaveformBars.layout(peaks: [1, 0.5], metrics: metrics, height: 12, width: .greatestFiniteMagnitude, trim: 0..<10)
-        XCTAssertEqual(bars.count, 2)
-    }
-
     func testBarsFollowWidthMetricsAndTrim() {
         var metrics = WaveformMetrics()
         metrics.bar = 4

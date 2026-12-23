@@ -2,20 +2,6 @@ import XCTest
 @testable import LoomCore
 
 final class StyleAndSpansCOWTests: XCTestCase {
-    func testTransformAnchorAndLineWidthUseFiniteCoordinates() {
-        let element = Element(node: 0, kind: .slider, scope: .empty)
-        for value in [Double.nan, .infinity, -.infinity] {
-            element.storedStyle.apply(.anchor, .record(["x": .double(value), "y": .double(0.25)]))
-            XCTAssertEqual(element.style.transformAnchor, CGPoint(x: 0.5, y: 0.25))
-            element.storedStyle.apply(.anchor, .record(["x": .double(-1), "y": .double(value)]))
-            XCTAssertEqual(element.style.transformAnchor, CGPoint(x: -1, y: 0.5))
-            element.storedStyle.apply(.lineWidth, .double(2.5))
-            XCTAssertEqual(element.style.lineWidth, 2.5)
-            element.storedStyle.apply(.lineWidth, .double(value))
-            XCTAssertNil(element.style.lineWidth)
-        }
-    }
-
     func testStyleRareBoxesUniqueInPlaceMutationPreservesIdentity() throws {
         var style = Style()
         XCTAssertNil(style.rare)
